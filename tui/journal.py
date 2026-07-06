@@ -1,0 +1,192 @@
+"""`journal` — the terminal readout. rich is confined to this layer.
+
+    journal                 net-position ledger (default)
+    journal --by month      re-bucket views by second|minute|hour|day|week|month
+    journal --view trend     per-provider sparklines
+    journal --view provenance  drill an aggregate down to contributing records
+    journal --view sources   source enumeration + measurability
+    journal --view dashboard write a self-contained HTML dashboard (--open to launch)
+    journal --sync           force a fresh ingest before rendering
+    journal --verify         run only the integrity gate (exit non-zero on leak)
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from rich.console import Console
+from rich.table import Table
+from rich import box
+
+from engine import ingest, ledger, integrity
+
+console = Console()
+
+_SPARK = "▁▂▃▄▅▆▇█"
+
+
+def _sparkline(values: list[float]) -> str:
+    if not values:
+        return ""
+    hi = max(values)
+    if hi <= 0:
+        return _SPARK[0] * len(values)
+    return "".join(_SPARK[min(len(_SPARK) - 1, int(v / hi * (len(_SPARK) - 1)))] for v in values)
+
+
+def _money(x: float | None) -> str:
+    return "—" if x is None else f"${x:,.2f}"
+
+
+def _coverage_header(cache: dict) -> None:
+    parts = []
+    for src, c in sorted(cache["coverage"].items()):
+        span = f"{c['first']}→{c['last']}" if c["first"] else "no data"
+        tag = "" if c.get("measured") else " ⚠"
+        parts.append(f"{src}: {span} ({c['count']}){tag}")
+    console.print(f"[dim]Coverage — {'  |  '.join(parts)}[/dim]")
+
+
+def _ledger_view(cache: dict) -> None:
+    net = ledger.net_position(cache)
+    console.print(f"[bold]{ledger.headline(net)}[/bold]\n")
+    _coverage_header(cache)
+
+    t = Table(box=box.SIMPLE_HEAVY, title="Net position by provider")
+    t.add_column("provider")
+    t.add_column("spend", justify="right")
+    t.add_column("value", justify="right")
+    t.add_column("net", justify="right")
+    t.add_column("calls", justify="right")
+    t.add_column("note", style="dim")
+
+    for name, d in sorted(net["providers"].items(), key=lambda kv: -kv[1]["value"]):
+        note = ""
+        if not d["spend_set"]:
+            note = "set subscription in config.py"
+        elif d["has_unmeasured"]:
+            note = f"⚠ {d['unmeasured_tokens']:,} tok unmeasured"
+        net_str = _money(d["net"])
+        net_style = "green" if (d["net"] or 0) > 0 else "red"
+        t.add_row(name, _money(d["spend"]), _money(d["value"]),
+                  f"[{net_style}]{net_str}[/{net_style}]", str(d["records"]), note)
+
+    tot = net["totals"]
+    t.add_section()
+    t.add_row("[bold]AGGREGATE[/bold]", _money(tot["spend"]), _money(tot["value"]),
+              f"[bold]{_money(tot['net'])}[/bold]", "", "measurable only")
+    console.print(t)
+
+    for fl in net["flagged"]:
+        span = f"{fl['first_date']}→{fl['last_date']}" if fl["first_date"] else "no dates"
+        console.print(
+            f"[yellow]⚠ {fl['source']}[/yellow]: {fl['sessions']} sessions, {span} — "
+            f"cost [yellow]unmeasured[/yellow]. {fl['note']}"
+        )
+
+
+def _trend_view(cache: dict, gran: str) -> None:
+    _coverage_header(cache)
+    records = cache["records"]
+    console.print(f"[bold]Value trend by {gran}[/bold]\n")
+    by_provider: dict[str, list[dict]] = {}
+    for r in records:
+        by_provider.setdefault(ledger.provider_of(r), []).append(r)
+
+    t = Table(box=box.SIMPLE)
+    t.add_column("provider")
+    t.add_column(f"value / {gran}")
+    t.add_column("buckets", justify="right")
+    t.add_column("total value", justify="right")
+    for name, recs in sorted(by_provider.items(),
+                             key=lambda kv: -sum(b["value"] for b in ledger.rollup(kv[1], gran).values())):
+        buckets = ledger.rollup(recs, gran)
+        vals = [b["value"] for b in buckets.values()]
+        t.add_row(name, _sparkline(vals), str(len(buckets)), _money(sum(vals)))
+    console.print(t)
+
+
+def _provenance_view(cache: dict, provider: str | None) -> None:
+    _coverage_header(cache)
+    records = cache["records"]
+    rows = [r for r in records if provider is None or ledger.provider_of(r) == provider]
+    rows.sort(key=lambda r: (r["date"], r["time"]), reverse=True)
+    rates = ledger.blended_rates(records)
+
+    title = f"Contributing records{f' — {provider}' if provider else ''} (latest 40)"
+    t = Table(box=box.SIMPLE, title=title)
+    for col in ("date", "time", "source", "model", "tokens", "value", "basis"):
+        t.add_column(col, justify="right" if col in ("tokens", "value") else "left")
+    for r in rows[:40]:
+        v, _ms, basis = ledger.classify_record(r, rates)
+        t.add_row(r["date"], r["time"], r["source"], r["model"],
+                  f"{ledger.total_tokens(r):,}",
+                  "⚠" if v is None else _money(v), basis)
+    console.print(t)
+    console.print(f"[dim]{len(rows)} records match; showing latest 40.[/dim]")
+
+
+def _sources_view(cache: dict) -> None:
+    t = Table(box=box.SIMPLE, title="Sources")
+    for col in ("source", "measurable", "coverage", "count"):
+        t.add_column(col)
+    for s in cache["sources"]:
+        c = cache["coverage"].get(s["source"], {})
+        span = f"{c.get('first')}→{c.get('last')}" if c.get("first") else "—"
+        t.add_row(s["source"], "yes" if s["measurable"] else "no ⚠", span, str(c.get("count", 0)))
+    console.print(t)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="journal", description="Inference ledger.")
+    p.add_argument("--by", dest="gran", default="month", choices=ledger.GRANULARITIES,
+                   help="granularity for trend/rollup views")
+    p.add_argument("--view", default="ledger",
+                   choices=["ledger", "trend", "provenance", "sources", "dashboard"])
+    p.add_argument("--provider", default=None, help="filter provenance to one provider")
+    p.add_argument("--sync", action="store_true", help="force a fresh ingest first")
+    p.add_argument("--verify", action="store_true", help="run only the integrity gate")
+    p.add_argument("--open", action="store_true",
+                   help="open the dashboard in a browser after writing it")
+    args = p.parse_args(argv)
+
+    cache = ingest.load(force_sync=args.sync)
+
+    # Integrity preflight — a leak fails the run before any number is shown.
+    fails = integrity.check(cache)
+    if args.verify:
+        if fails:
+            console.print("[red]INTEGRITY FAILED[/red]")
+            for f in fails:
+                console.print(f"  [red]✗[/red] {f}")
+            return 1
+        console.print("[green]✓ integrity OK[/green] — every model priced-or-flagged, "
+                      "totals reconcile, coverage recorded.")
+        return 0
+    if fails:
+        console.print("[red]INTEGRITY FAILED — refusing to report possibly-wrong numbers:[/red]")
+        for f in fails:
+            console.print(f"  [red]✗[/red] {f}")
+        return 2
+
+    if args.view == "ledger":
+        _ledger_view(cache)
+    elif args.view == "trend":
+        _trend_view(cache, args.gran)
+    elif args.view == "provenance":
+        _provenance_view(cache, args.provider)
+    elif args.view == "sources":
+        _sources_view(cache)
+    elif args.view == "dashboard":
+        from tui import dashboard
+        path = dashboard.write(cache)
+        console.print(f"[green]✓[/green] wrote dashboard → [bold]{path}[/bold]")
+        if args.open:
+            import webbrowser
+            webbrowser.open(path.as_uri())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

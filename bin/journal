@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""eng-journal entry point: sync → integrity gate → render.
+
+Exits non-zero on any integrity failure (naming the offending model) rather
+than reporting a possibly-wrong number. Replaces the previously broken cron
+target that referenced a non-existent bin/journal.
+"""
+
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from tui.journal import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

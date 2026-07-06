@@ -1,0 +1,3 @@
+[submodule "external/cc-config"]
+	path = external/cc-config
+	url = https://github.com/stussysenik/cc-config.git
