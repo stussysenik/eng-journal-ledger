@@ -122,7 +122,18 @@ def build(cache: dict) -> dict:
                  for name in order]
 
     net = ledger.net_position(cache)
-    sub = config.SUBSCRIPTIONS["claude"]["monthly_usd"]
+
+    # Subscription-only sources (Codex) have spend but no per-call series. They
+    # still belong in the table, or it would not sum to the spend tile.
+    for name, d in net["providers"].items():
+        if name in summary:
+            continue
+        providers.append({"name": name, "color": {"light": _OTHER_HUE[0], "dark": _OTHER_HUE[1]},
+                          "value": 0.0, "spend": d["spend"], "tokens": 0,
+                          "calls": d["records"], "unmeasured": 0, "net": None})
+
+    sub = {name: net["providers"][name]["spend_basis"]
+           for name in config.SUBSCRIPTIONS if name in net["providers"]}
     return {
         "order": order,
         "colors": colors,

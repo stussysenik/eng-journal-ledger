@@ -66,3 +66,63 @@
 - [x] 6.1 Single `verify` command running the pricing-coverage, reconciliation, and coverage-header tests
       (`bin/journal --verify` / `engine/integrity.py`)
 - [x] 6.2 Wire `verify` into `bin/journal` preflight so a leak fails the run (exits `2` before rendering)
+
+## 7. Follow-on (2026-07-28) — schedule, windows, exports
+Extends the same capability; no spec deltas were needed beyond the reporting spec's
+"state the dates you cover" rule, which sections 7.2/7.3 now enforce for real.
+
+- [x] 7.1 Subscription amount became a **schedule, not a constant** (`config.by_month` +
+      `default_usd`, `monthly_usd()`, `subscription_spend()`). A source bills only the
+      months it was active in; any unset month yields `None`, never a partial sum.
+- [x] 7.2 `ledger.window(cache, since, until)` clipping records, coverage and flagged
+      spans together; `--period month|year|all`, `--since`, `--until` on every view.
+- [x] 7.3 Codex enters the ledger as spend-only: `value_measurable=False`, net renders
+      `—` rather than `$0`, and the aggregate net is narrated as a **floor**.
+- [x] 7.4 Durable exports (`tui/export.py`): `out/journal.{html,md,png,pdf}`, PNG/PDF
+      printed from the shipped HTML by headless Chrome; missing Chrome is reported,
+      never silently skipped. Exports always cover full history.
+- [x] 7.5 Fixed three windowing defects found while verifying 7.2 (`tests/test_window.py`,
+      proven red against the pre-fix code):
+      (a) gemini's `dates` were one-per-log-event, not one-per-session, so any window
+          inflated its session count (1651 vs 220 — now 220/220 on real data);
+      (b) the coverage overlap test dropped a flagged source whose span merely
+          straddled the window (codex vanished from `--since 07-01 --until 07-15`),
+          and reused the whole-history session count when it did survive;
+      (c) windowed coverage `count` used distinct days while ingest uses record
+          count — the same header silently changed units under a window.
+- [x] 7.6 Verify: `bin/journal --verify` exits 0, 332 tests pass, windowed headers
+      recount correctly on real data, all four artifacts regenerate.
+
+## 8. Follow-on (2026-07-28) — period comparison
+Same reporting capability, sliced by the calendar. `engine/periods.py` composes
+`ledger.window` + `ledger.net_position`, so it reconciles with every other view
+by construction (asserted in `tests/test_periods.py`) rather than re-deriving.
+
+- [x] 8.1 `engine/periods.py`: month / quarter / year rollups over the observed span,
+      reaching back through flagged-only history (2025 gemini) so the report does not
+      begin where the *measured* data begins.
+- [x] 8.2 Baseline = mean of **complete, measured** periods only. An in-progress
+      period, and one predating any measured source, are shown but never averaged
+      in — a false `$0` in the comparator would understate every other period.
+      `n=1` is labelled "not yet an average"; `n=0` states no baseline exists.
+- [x] 8.3 `vs avg` compares **value per elapsed day**, not absolute value, so a
+      part-elapsed period is judged fairly; a lone baseline member gets no delta
+      rather than a tautological `+0%`.
+- [x] 8.4 Provenance per period: sources that joined or genuinely went quiet
+      (`QUIET_DAYS=7` guards against reading the snapshot's own trailing edge as a
+      source stopping), flagged session counts, and empty periods counted not closed.
+- [x] 8.5 `--view periods [--grain ...]` + a "Period comparison" section in the
+      Markdown export. Negative money now renders `-$173.87`, not `$-173.87`.
+- [x] 8.6 Fixed a false-negative in 7.4's export (`tests/test_export.py`, proven red
+      against the pre-fix code). Headless Chrome renders the artifact and then fails
+      to exit, so `TimeoutExpired` was being reported as "not produced by headless
+      Chrome" on runs that had in fact written both the PNG and the PDF. An artifact
+      is now judged solely by whether it landed on disk — and `dest` is cleared
+      first, so the inverse defect (a stale file from an earlier run passing the
+      exists-and-non-empty check as fresh output) cannot occur either.
+      **Known cost, not fixed:** each render still burns the full 120s timeout
+      waiting on the hung process, so `--export` takes ~4 minutes.
+- [x] 8.7 Verify: 347 tests pass, `--verify` exits 0, three grains render on real
+      data, all four artifacts regenerate and are reported accurately.
+      **Not done:** the HTML/PNG/PDF dashboard has no period section — those three
+      artifacts are unchanged. Terminal + Markdown carry the comparison.

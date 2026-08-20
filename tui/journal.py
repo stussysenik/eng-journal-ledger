@@ -3,6 +3,7 @@
     journal                 net-position ledger (default)
     journal --by month      re-bucket views by second|minute|hour|day|week|month
     journal --view trend     per-provider sparklines
+    journal --view periods   month/quarter/year rollups vs their baseline average
     journal --view provenance  drill an aggregate down to contributing records
     journal --view sources   source enumeration + measurability
     journal --view dashboard write a self-contained HTML dashboard (--open to launch)
@@ -14,12 +15,14 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime, timezone
 
 from rich.console import Console
 from rich.table import Table
 from rich import box
 
 from engine import ingest, ledger, integrity
+from engine import periods as ledger_periods
 
 console = Console()
 
@@ -36,7 +39,9 @@ def _sparkline(values: list[float]) -> str:
 
 
 def _money(x: float | None) -> str:
-    return "—" if x is None else f"${x:,.2f}"
+    if x is None:
+        return "—"
+    return f"-${-x:,.2f}" if x < 0 else f"${x:,.2f}"
 
 
 def _coverage_header(cache: dict) -> None:
@@ -65,17 +70,23 @@ def _ledger_view(cache: dict) -> None:
         note = ""
         if not d["spend_set"]:
             note = "set subscription in config.py"
+        elif not d["value_measurable"]:
+            note = f"⚠ value unmeasured — {d['spend_basis']}"
         elif d["has_unmeasured"]:
             note = f"⚠ {d['unmeasured_tokens']:,} tok unmeasured"
+        elif d["spend_basis"].startswith("subscription"):
+            note = d["spend_basis"]
         net_str = _money(d["net"])
         net_style = "green" if (d["net"] or 0) > 0 else "red"
         t.add_row(name, _money(d["spend"]), _money(d["value"]),
                   f"[{net_style}]{net_str}[/{net_style}]", str(d["records"]), note)
 
     tot = net["totals"]
+    unknown = [n for n, d in net["providers"].items() if not d["value_measurable"]]
+    foot = f"net is a floor — {', '.join(unknown)} value unmeasured" if unknown else "measurable only"
     t.add_section()
     t.add_row("[bold]AGGREGATE[/bold]", _money(tot["spend"]), _money(tot["value"]),
-              f"[bold]{_money(tot['net'])}[/bold]", "", "measurable only")
+              f"[bold]{_money(tot['net'])}[/bold]", "", foot)
     console.print(t)
 
     for fl in net["flagged"]:
@@ -127,6 +138,78 @@ def _provenance_view(cache: dict, provider: str | None) -> None:
     console.print(f"[dim]{len(rows)} records match; showing latest 40.[/dim]")
 
 
+def _pct(x: float | None) -> str:
+    if x is None:
+        return "—"
+    style = "green" if x >= 0 else "red"
+    return f"[{style}]{x:+.0%}[/{style}]"
+
+
+def _periods_table(summary: dict) -> Table:
+    grain = summary["grain"]
+    base = summary["baseline"]
+    t = Table(box=box.SIMPLE, title=f"By {grain}")
+    t.add_column(grain)
+    t.add_column("days", justify="right")
+    t.add_column("calls", justify="right")
+    t.add_column("spend", justify="right")
+    t.add_column("value", justify="right")
+    t.add_column("net", justify="right")
+    t.add_column("val/day", justify="right")
+    t.add_column("vs avg", justify="right")
+    t.add_column("note", style="dim")
+
+    for p in summary["periods"]:
+        notes = list(p["notes"])
+        if p["in_progress"]:
+            notes.insert(0, "in progress — full plan billed, value accrued to date")
+        for f in p["flagged"]:
+            notes.append(f"{f['source']} {f['sessions']} sessions ⚠")
+
+        if p["measured"]:
+            value = _money(p["value"])
+            # A floor, not a figure, whenever a provider's value is unknowable.
+            net = ("≥" if p["net_is_floor"] else "") + _money(p["net"])
+            per_day = _money(p["value_per_day"])
+        else:
+            value, net, per_day = "[yellow]⚠ unmeasured[/yellow]", "—", "—"
+            notes.append(f"no measured source active in this {grain}")
+
+        t.add_row(
+            f"[bold]{p['key']}[/bold]",
+            f"{p['active_days']}/{p['elapsed_days']}",
+            f"{p['calls']:,}" if p["calls"] else "—",
+            _money(p["spend"]),
+            value, net, per_day,
+            _pct(p["vs_avg"]),
+            "; ".join(notes),
+        )
+
+    if base["n"]:
+        t.add_section()
+        t.add_row("[bold]AVERAGE[/bold]", "", "", _money(base["spend"]), _money(base["value"]),
+                  _money(base["net"]), _money(base["value_per_day"]), "", base["note"])
+    return t
+
+
+def _periods_view(cache: dict, grains: list[str]) -> None:
+    _coverage_header(cache)
+    console.print(
+        "[dim]'vs avg' compares value per elapsed day against the mean of complete, "
+        "measured periods only — an in-progress period, or one predating the measured "
+        "data, is shown but never averaged in.[/dim]\n"
+    )
+    for grain in grains:
+        s = ledger_periods.summarize(cache, grain)
+        console.print(_periods_table(s))
+        if not s["baseline"]["n"]:
+            console.print(f"[yellow]⚠[/yellow] {s['baseline']['note']}")
+        if s["empty"]:
+            console.print(f"[dim]{len(s['empty'])} {grain}(s) with no recorded activity "
+                          f"omitted: {', '.join(s['empty'])}[/dim]")
+        console.print()
+
+
 def _sources_view(cache: dict) -> None:
     t = Table(box=box.SIMPLE, title="Sources")
     for col in ("source", "measurable", "coverage", "count"):
@@ -143,12 +226,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--by", dest="gran", default="month", choices=ledger.GRANULARITIES,
                    help="granularity for trend/rollup views")
     p.add_argument("--view", default="ledger",
-                   choices=["ledger", "trend", "provenance", "sources", "dashboard"])
+                   choices=["ledger", "trend", "periods", "provenance", "sources", "dashboard"])
+    p.add_argument("--grain", default=None, choices=ledger_periods.GRAINS,
+                   help="restrict the periods view to one grain (default: all three)")
     p.add_argument("--provider", default=None, help="filter provenance to one provider")
     p.add_argument("--sync", action="store_true", help="force a fresh ingest first")
     p.add_argument("--verify", action="store_true", help="run only the integrity gate")
     p.add_argument("--open", action="store_true",
                    help="open the dashboard in a browser after writing it")
+    p.add_argument("--period", default="all", choices=["month", "year", "all"],
+                   help="restrict the report to this calendar month / year to date")
+    p.add_argument("--since", default=None, metavar="YYYY-MM-DD")
+    p.add_argument("--until", default=None, metavar="YYYY-MM-DD")
+    p.add_argument("--export", action="store_true",
+                   help="write out/journal.{html,md,png,pdf} (implied by --sync)")
     args = p.parse_args(argv)
 
     cache = ingest.load(force_sync=args.sync)
@@ -170,10 +261,32 @@ def main(argv: list[str] | None = None) -> int:
             console.print(f"  [red]✗[/red] {f}")
         return 2
 
+    # Exports run against the FULL history — they carry their own month/year
+    # sections — and are written before any window narrows the view.
+    if args.export or args.sync:
+        from tui import export
+        written, problems = export.write_all(cache)
+        for path in written:
+            console.print(f"[green]✓[/green] wrote [bold]{path}[/bold]")
+        for problem in problems:
+            console.print(f"[yellow]⚠[/yellow] {problem}")
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    since, until = args.since, args.until
+    if args.period == "month":
+        since, until = since or today[:7] + "-01", until or today
+    elif args.period == "year":
+        since, until = since or today[:4] + "-01-01", until or today
+    if since or until:
+        cache = ledger.window(cache, since, until)
+        console.print(f"[dim]Window — {since or 'start'} → {until or 'now'}[/dim]")
+
     if args.view == "ledger":
         _ledger_view(cache)
     elif args.view == "trend":
         _trend_view(cache, args.gran)
+    elif args.view == "periods":
+        _periods_view(cache, [args.grain] if args.grain else ledger_periods.GRAINS)
     elif args.view == "provenance":
         _provenance_view(cache, args.provider)
     elif args.view == "sources":

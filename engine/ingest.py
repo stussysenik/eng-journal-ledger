@@ -51,6 +51,10 @@ def _flagged(source: str, sessions: int, dates: list[str], note: str,
         "source": source,
         "measurable": False,
         "sessions": sessions,
+        # EXACTLY one entry per session, so a windowed report can recount the
+        # sessions in range instead of reusing the whole-history figure.
+        # ``len(dates) == sessions`` is an invariant the ledger relies on.
+        "dates": sorted(dates),
         "first_date": min(dates) if dates else None,
         "last_date": max(dates) if dates else None,
         "note": note,
@@ -62,9 +66,9 @@ def _flagged(source: str, sessions: int, dates: list[str], note: str,
 
 def _gemini_summary() -> dict:
     """~/.gemini/tmp/*/logs.json holds user prompts only — no tokens/cost/model."""
-    sessions: set[str] = set()
+    # sessionId -> the first day it appears, so each session is dated exactly once.
+    sessions: dict[str, str] = {}
     prompts = 0
-    dates: list[str] = []
     for f in sorted(GEMINI_TMP.glob("*/logs.json")):
         try:
             data = json.loads(f.read_text())
@@ -75,16 +79,17 @@ def _gemini_summary() -> dict:
         for e in data:
             if not isinstance(e, dict):
                 continue
-            sid = e.get("sessionId")
-            if sid:
-                sessions.add(sid)
-            ts = e.get("timestamp")
-            if ts:
-                dates.append(str(ts)[:10])
+            sid, ts = e.get("sessionId"), e.get("timestamp")
+            if sid and ts:
+                day = str(ts)[:10]
+                if day < sessions.get(sid, day):
+                    sessions[sid] = day
+                else:
+                    sessions.setdefault(sid, day)
             if e.get("type") == "user":
                 prompts += 1
     return _flagged(
-        "gemini", len(sessions), dates,
+        "gemini", len(sessions), sorted(sessions.values()),
         "prompts-only logs; no token/cost/model data (verified). Cost unmeasured.",
         {"prompts": prompts},
     )

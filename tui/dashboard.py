@@ -20,7 +20,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 OUT = REPO_ROOT / "out" / "journal.html"
 
 
-def _money(x: float) -> str:
+def _money(x: float | None) -> str:
+    if x is None:  # unmeasurable side — shown as unknown, never as $0
+        return "—"
     if abs(x) < 0.005:  # kill negative-zero from value≈spend rounding
         x = 0.0
     return ("-" if x < 0 else "") + f"${abs(x):,.2f}"
@@ -82,7 +84,12 @@ def _prov_table(payload: dict) -> str:
     mode_light = True  # summary swatch uses light hue; it sits on a themed surface fine
     for p in payload["providers"]:
         color = p["color"]["light"]
-        note = f'<span class="warn"> ⚠ {_tok(p["unmeasured"])} tok unmeasured</span>' if p["unmeasured"] else ""
+        if p["unmeasured"]:
+            note = f'<span class="warn"> ⚠ {_tok(p["unmeasured"])} tok unmeasured</span>'
+        elif p["net"] is None:
+            note = '<span class="warn"> ⚠ value unmeasured</span>'
+        else:
+            note = ""
         rows += (
             f'<tr><td><span class="name"><span class="swatch" '
             f'style="background:{color}"></span>{html.escape(p["name"])}</span></td>'

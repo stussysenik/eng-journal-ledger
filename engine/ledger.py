@@ -76,6 +76,58 @@ def classify_record(r: dict, rates: dict[str, float]) -> tuple[float | None, flo
     return None, 0.0, "unmeasured-free"
 
 
+def months_between(first: str | None, last: str | None) -> list[str]:
+    """Inclusive ``YYYY-MM`` list spanning two ``YYYY-MM-DD`` dates ([] if unknown)."""
+    if not first or not last:
+        return []
+    y, m = int(first[:4]), int(first[5:7])
+    ly, lm = int(last[:4]), int(last[5:7])
+    out = []
+    while (y, m) <= (ly, lm):
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def window(cache: dict, since: str | None = None, until: str | None = None) -> dict:
+    """A cache restricted to ``[since, until]`` (inclusive ``YYYY-MM-DD`` dates).
+
+    Records, coverage and flagged spans are all clipped together, so a windowed
+    report states the dates it actually covers rather than the full history's.
+    """
+    if since is None and until is None:
+        return cache
+
+    def keep(d: str) -> bool:
+        return (since is None or d >= since) and (until is None or d <= until)
+
+    records = [r for r in cache["records"] if keep(r["date"])]
+
+    # Flagged sources carry one date per session (see ingest._flagged), so the
+    # in-range sessions are recounted rather than inherited from the full history.
+    flagged = []
+    for fl in cache.get("flagged", []):
+        dates = [d for d in fl.get("dates", []) if keep(d)]
+        if not dates:
+            continue
+        flagged.append({**fl, "dates": dates, "sessions": len(dates),
+                        "first_date": dates[0], "last_date": dates[-1]})
+
+    # Coverage is rebuilt from what actually survived the clip — a source with
+    # nothing in range drops out rather than reporting the whole-history span.
+    coverage = {}
+    for src, c in cache["coverage"].items():
+        dates = sorted(r["date"] for r in records if r["source"] == src)
+        if dates:
+            coverage[src] = {**c, "first": dates[0], "last": dates[-1], "count": len(dates)}
+    for fl in flagged:
+        c = cache["coverage"].get(fl["source"], {"measured": False})
+        coverage[fl["source"]] = {**c, "first": fl["first_date"],
+                                  "last": fl["last_date"], "count": fl["sessions"]}
+
+    return {**cache, "records": records, "coverage": coverage, "flagged": flagged}
+
+
 def provider_of(r: dict) -> str:
     """Coarse provider/family row label."""
     s = r["source"]
@@ -95,7 +147,7 @@ def net_position(cache: dict) -> dict:
     prov: dict[str, dict] = defaultdict(lambda: {
         "value": 0.0, "spend": 0.0, "records": 0,
         "unmeasured_tokens": 0, "has_unmeasured": False,
-        "spend_basis": "metered/free", "spend_set": True,
+        "spend_basis": "metered/free", "spend_set": True, "value_measurable": True,
     })
     derived: dict[str, dict] = defaultdict(lambda: {"value": 0.0, "tokens": 0, "records": 0})
 
@@ -116,21 +168,39 @@ def net_position(cache: dict) -> dict:
             derived[canon]["tokens"] += total_tokens(r)
             derived[canon]["records"] += 1
 
-    # Subscription spend for flat-plan sources (Claude has records; Codex does not).
-    months = len({r["date"][:7] for r in records if r["source"] == "claude"})
-    sub = config.SUBSCRIPTIONS["claude"]["monthly_usd"]
+    # Subscription spend for flat-plan sources. Claude has priced records, so it
+    # bills over the months it was actually used. Codex logs activity but no
+    # usage, so it can only ever contribute spend — its value stays flagged.
+    claude_months = sorted({r["date"][:7] for r in records if r["source"] == "claude"})
     if "claude" in prov:
-        if sub is not None:
-            prov["claude"]["spend"] += sub * months
-            prov["claude"]["spend_basis"] = f"subscription ${sub}/mo x {months} mo"
-        else:
-            prov["claude"]["spend_basis"] = "subscription unset"
+        amount, basis = config.subscription_spend("claude", claude_months)
+        if amount is None:
+            prov["claude"]["spend_basis"] = basis
             prov["claude"]["spend_set"] = False
+        else:
+            prov["claude"]["spend"] += amount
+            prov["claude"]["spend_basis"] = basis
 
-    # finalise net + totals (measurable providers only)
+    for fl in cache.get("flagged", []):
+        src = fl["source"]
+        if src not in config.SUBSCRIPTIONS or src == "claude":
+            continue
+        amount, basis = config.subscription_spend(src, months_between(fl["first_date"], fl["last_date"]))
+        if amount is None:
+            continue
+        row = prov[src]
+        row["records"] += fl["sessions"]
+        row["spend"] += amount
+        row["spend_basis"] = basis
+        row["has_unmeasured"] = True  # sessions carry no usage — value unknowable
+        row["value_measurable"] = False
+
+    # finalise net + totals. A provider nets out only when BOTH sides are known;
+    # its spend still counts toward the aggregate, so the total net is a floor.
     tot_value = tot_spend = 0.0
     for name, d in prov.items():
-        d["net"] = d["value"] - d["spend"] if d["spend_set"] else None
+        known = d["spend_set"] and d["value_measurable"]
+        d["net"] = d["value"] - d["spend"] if known else None
         tot_value += d["value"]
         tot_spend += d["spend"]
 
