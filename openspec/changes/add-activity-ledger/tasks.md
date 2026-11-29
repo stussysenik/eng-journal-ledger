@@ -38,4 +38,16 @@
 - [ ] 5.1b `bin/journal --verify` is **failing** on unpriced `LongCat-2.0` — needs a cc-config submodule price, deferred
 - [x] 5.2 README run table and JOURNAL.md entry updated in the same change
 - [x] 5.3 Four three-word commits pushed to `origin/main` (`91cabb1..c250e9d`); `git ls-remote` read back `c250e9d`
-- [x] 5.4 Last two weeks (2026-11-15 → 2026-11-29): 2 Claude calls on 2026-11-16 in `od-conn-test-1VPYEo` on `LongCat-2.0`, 79,264 tokens, 0 measurable minutes because both events share a timestamp. No other harness has data in that window.
+- [x] 5.4 Last two weeks: initially 2 Claude calls only — **superseded by §6** once the opencode v2 tables were found.
+
+## 6. Follow-on (2026-11-29) — opencode v2 adapter
+The two-week gap was a stale parser, not an empty period. The vendored
+opencode parser reads the legacy `message` table (last row `2026-10-17`);
+current writes go to `session_message` / `session_v2`.
+
+- [x] 6.1 `engine/opencode_v2.py` reads assistant rows with `data.tokens`, `data.model`, `data.cost` and millisecond timestamps; incremental by `time_created`
+- [x] 6.2 `engine/ingest.py` ingests both legacy and v2 records; `_coverage` and cache serialization accept dicts alongside `TokenRecord`
+- [x] 6.3 Tests: 4 new cases in `tests/test_opencode_v2.py` prove normalization, user-message exclusion and cursor incrementality; suite at 364 passed
+- [x] 6.4 `--source` filters the activity view to one harness; table narrowed to fit 80 columns
+- [x] 6.5 Last 14 days for opencode: 17,108 calls · 2,502,718,680 tokens · 23 sessions · 3,232 min span · ~2,687 min active; `W47 open-source/hy4-flash-free` 7,548 calls, `W48 breaking-GDF-plate/hy4-flash-free` 8,328 calls, `W46 earworm/inkling-2-small-free` 1,232 calls
+- [x] 6.6 Re-encrypted the refreshed 27,454-record cache (8,611,874 bytes) and pushed it with the code

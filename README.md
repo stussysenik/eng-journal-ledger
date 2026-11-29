@@ -27,6 +27,7 @@ bin/journal --verify
 bin/journal --export
 bin/journal --view activity --last 14
 bin/journal --view activity --activity-by week
+bin/journal --view activity --source opencode --last 14
 bin/journal --init-key
 bin/journal --export-encrypted
 bin/journal --decrypt
@@ -40,7 +41,13 @@ into one per-week / all-time report. Time is reported two ways, never conflated:
 estimated from inter-event gaps at or below a declared 5-minute idle cutoff.
 Flagged sources contribute session counts and no minutes — no figure is invented.
 `--last N` limits the report to the last N days from today; coverage is printed
-so a stale source is visible rather than silently absent.
+so a stale source is visible rather than silently absent. `--source opencode`
+restricts the report to one harness.
+
+Current opencode sessions live in `session_message` / `session_v2`, not the
+legacy `message` table the vendored parser reads. `engine/opencode_v2.py` is a
+local read-only adapter for those tables; both are ingested so history stays
+continuous.
 
 ## Encrypted history
 
