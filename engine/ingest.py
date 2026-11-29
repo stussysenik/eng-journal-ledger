@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import loader  # noqa: F401  (side effect: puts cc-config on sys.path)
 from parsers import claude as claude_parser
+from parsers import kimi as kimi_parser
 from parsers import opencode as opencode_parser
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +27,7 @@ SOURCES = [
     ("opencode", True),
     ("gemini", False),
     ("codex", False),
+    ("kimi", True),
 ]
 
 
@@ -37,7 +39,7 @@ def enumerate_sources() -> list[dict]:
 
 def _parse_measurable() -> list:
     records = []
-    for parser in (claude_parser, opencode_parser):
+    for parser in (claude_parser, opencode_parser, kimi_parser):
         _events, recs = parser.sync({})
         records.extend(recs)
     return records
