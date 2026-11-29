@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from . import loader  # noqa: F401  (side effect: puts cc-config on sys.path)
+from . import opencode_v2
 from parsers import claude as claude_parser
 from parsers import kimi as kimi_parser
 from parsers import opencode as opencode_parser
@@ -39,7 +40,7 @@ def enumerate_sources() -> list[dict]:
 
 def _parse_measurable() -> list:
     records = []
-    for parser in (claude_parser, opencode_parser, kimi_parser):
+    for parser in (claude_parser, opencode_parser, kimi_parser, opencode_v2):
         _events, recs = parser.sync({})
         records.extend(recs)
     return records
@@ -129,7 +130,9 @@ def _coverage(records: list, flagged: list[dict]) -> dict:
     cov: dict[str, dict] = {}
     by: dict[str, list[str]] = {}
     for r in records:
-        by.setdefault(r.source.value, []).append(r.date)
+        src = r["source"] if isinstance(r, dict) else r.source.value
+        day = r["date"] if isinstance(r, dict) else r.date
+        by.setdefault(src, []).append(day)
     for src, dates in by.items():
         cov[src] = {"first": min(dates), "last": max(dates),
                     "count": len(dates), "measured": True}
@@ -144,7 +147,9 @@ def sync() -> dict:
     records = _parse_measurable()
     flagged = [_gemini_summary(), _codex_summary()]
     cache = {
-        "records": [r.to_dict() for r in records],
+        # vendored parsers yield TokenRecord objects; local adapters yield the
+        # same normalized dict directly
+        "records": [r.to_dict() if hasattr(r, "to_dict") else r for r in records],
         "flagged": flagged,
         "coverage": _coverage(records, flagged),
         "sources": enumerate_sources(),

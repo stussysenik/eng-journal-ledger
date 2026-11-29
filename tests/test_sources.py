@@ -19,5 +19,6 @@ def test_all_five_parsers_are_synced(monkeypatch):
 
     for name in ("claude", "opencode", "kimi"):
         monkeypatch.setattr(getattr(ingest, f"{name}_parser"), "sync", fake_sync)
+    monkeypatch.setattr(ingest.opencode_v2, "sync", fake_sync)
     assert ingest._parse_measurable() == []
-    assert len(called) == 3
+    assert len(called) == 4
