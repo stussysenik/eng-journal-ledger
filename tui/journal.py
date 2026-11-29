@@ -238,9 +238,12 @@ def _activity_view(cache: dict, gran: str, since: str | None, until: str | None,
     )
 
     t = Table(box=box.SIMPLE_HEAVY, title=f"What we did — by {gran}")
-    for col in (gran, "sessions", "calls", "tokens", "span min", "active min",
-                "flagged", "time basis"):
-        t.add_column(col, no_wrap=col in (gran, "time basis"),
+    # Flagged counts and the time basis live in the all-time line and narrative,
+    # so the table stays readable on an 80-column terminal
+    widths = {gran: 9, "sessions": 8, "calls": 9, "tokens": 14, "span min": 9,
+              "active min": 10}
+    for col, width in widths.items():
+        t.add_column(col, min_width=width, no_wrap=True,
                      justify="right" if col in
                      ("sessions", "calls", "tokens", "span min", "active min", "flagged")
                      else "left")
@@ -248,8 +251,7 @@ def _activity_view(cache: dict, gran: str, since: str | None, until: str | None,
         t.add_row(
             f"[bold]{key}[/bold]", str(b["sessions"]), f"{b['calls']:,}",
             f"{b['tokens']:,}", f"{b['span_minutes']:.0f}",
-            f"~{b['active_minutes']:.0f}", str(b["flagged_sessions"]),
-            b["time_tag"],
+            f"~{b['active_minutes']:.0f}",
         )
     console.print(t)
 
@@ -278,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
                    choices=["day", "week", "month"], help="bucket for the activity view")
     p.add_argument("--last", type=int, default=None, metavar="DAYS",
                    help="limit the activity view to the last DAYS")
+    p.add_argument("--source", default=None,
+                   help="filter the activity view to one harness (claude, opencode, …)")
     p.add_argument("--grain", default=None, choices=ledger_periods.GRAINS,
                    help="restrict the periods view to one grain (default: all three)")
     p.add_argument("--provider", default=None, help="filter provenance to one provider")
@@ -387,6 +391,10 @@ def main(argv: list[str] | None = None) -> int:
             import webbrowser
             webbrowser.open(path.as_uri())
     elif args.view == "activity":
+        if args.source:
+            cache = {**cache,
+                     "records": [r for r in cache["records"] if r["source"] == args.source],
+                     "flagged": [f for f in cache["flagged"] if f["source"] == args.source]}
         _activity_view(cache, args.activity_by, args.since, args.until, args.last)
     return 0
 

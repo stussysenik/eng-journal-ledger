@@ -150,7 +150,7 @@ def summarize(cache: dict, gran: str = "week", since: str | None = None,
                         "sessions", "flagged_sessions")}
     for b in buckets.values():
         has_measured = b["calls"] > 0
-        b["time_tag"] = "measured + ~est" if has_measured else "⚠ no timestamps"
+        b["time_tag"] = "m + e" if has_measured else "⚠ none"
         b["time_note"] = (
             f"span measured (first→last per session, {SESSION_GAP_MIN}-min gap); "
             f"active estimated ({ACTIVE_GAP_MIN}-min idle cutoff)"
