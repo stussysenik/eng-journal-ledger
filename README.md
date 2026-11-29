@@ -25,7 +25,29 @@ bin/journal --by week
 bin/journal --view periods
 bin/journal --verify
 bin/journal --export
+bin/journal --view activity --last 14
+bin/journal --view activity --activity-by week
+bin/journal --init-key
+bin/journal --export-encrypted
+bin/journal --decrypt
 ```
+
+## Activity ledger
+
+`--view activity` consolidates Claude Code, opencode, Gemini CLI, Codex and Kimi
+into one per-week / all-time report. Time is reported two ways, never conflated:
+`span min` is measured first-to-last per session (30-minute gap), `active min` is
+estimated from inter-event gaps at or below a declared 5-minute idle cutoff.
+Flagged sources contribute session counts and no minutes — no figure is invented.
+`--last N` limits the report to the last N days from today; coverage is printed
+so a stale source is visible rather than silently absent.
+
+## Encrypted history
+
+`--init-key` writes a 32-byte AES-GCM key to `~/.eng-journal.key` (0600, never
+versioned). `--export-encrypted` writes `out/ledger.enc.json` — the full cache
+plus the all-time activity rollup — as the only tracked data artifact.
+`--decrypt` reads it back with the local key. Losing the key loses the history.
 
 ## Details
 
