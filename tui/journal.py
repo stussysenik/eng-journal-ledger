@@ -15,15 +15,17 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from rich.console import Console
 from rich.table import Table
 from rich import box
 
-from engine import ingest, ledger, integrity
+from engine import ingest, ledger, integrity, activity
 from engine import periods as ledger_periods
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 console = Console()
 
 _SPARK = "▁▂▃▄▅▆▇█"
@@ -221,12 +223,61 @@ def _sources_view(cache: dict) -> None:
     console.print(t)
 
 
+def _activity_view(cache: dict, gran: str, since: str | None, until: str | None,
+                   last: int | None) -> None:
+    if last:
+        today = datetime.now(timezone.utc).date()
+        since, until = (today - timedelta(days=last)).isoformat(), today.isoformat()
+    out = activity.summarize(cache, gran=gran, since=since, until=until)
+    _coverage_header({"coverage": out["coverage"]})
+    console.print(
+        f"[dim]span = measured first→last per session "
+        f"({out['session_gap_min']}-min gap); "
+        f"active = estimated inter-event gaps ≤ {out['active_gap_min']} min. "
+        f"Flagged sources contribute session counts, never minutes.[/dim]\n"
+    )
+
+    t = Table(box=box.SIMPLE_HEAVY, title=f"What we did — by {gran}")
+    for col in (gran, "sessions", "calls", "tokens", "span min", "active min",
+                "flagged", "time basis"):
+        t.add_column(col, no_wrap=col in (gran, "time basis"),
+                     justify="right" if col in
+                     ("sessions", "calls", "tokens", "span min", "active min", "flagged")
+                     else "left")
+    for key, b in out["buckets"].items():
+        t.add_row(
+            f"[bold]{key}[/bold]", str(b["sessions"]), f"{b['calls']:,}",
+            f"{b['tokens']:,}", f"{b['span_minutes']:.0f}",
+            f"~{b['active_minutes']:.0f}", str(b["flagged_sessions"]),
+            b["time_tag"],
+        )
+    console.print(t)
+
+    all_time = activity.summarize(cache, gran="all", since=since, until=until)["totals"]
+    console.print(
+        f"[bold]All-time in window — {all_time['calls']:,} calls · "
+        f"{all_time['tokens']:,} tokens · {all_time['sessions']} sessions · "
+        f"{all_time['span_minutes']:.0f} min span measured · "
+        f"~{all_time['active_minutes']:.0f} min active estimated · "
+        f"{all_time['flagged_sessions']} flagged sessions[/bold]\n"
+    )
+
+    console.print("[bold]Per-bucket narrative[/bold]")
+    for key, b in out["buckets"].items():
+        console.print(f"  {key} — {activity.narrative(b)}")
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="journal", description="Inference ledger.")
     p.add_argument("--by", dest="gran", default="month", choices=ledger.GRANULARITIES,
                    help="granularity for trend/rollup views")
     p.add_argument("--view", default="ledger",
-                   choices=["ledger", "trend", "periods", "provenance", "sources", "dashboard"])
+                   choices=["ledger", "trend", "periods", "provenance", "sources",
+                            "dashboard", "activity"])
+    p.add_argument("--activity-by", dest="activity_by", default="week",
+                   choices=["day", "week", "month"], help="bucket for the activity view")
+    p.add_argument("--last", type=int, default=None, metavar="DAYS",
+                   help="limit the activity view to the last DAYS")
     p.add_argument("--grain", default=None, choices=ledger_periods.GRAINS,
                    help="restrict the periods view to one grain (default: all three)")
     p.add_argument("--provider", default=None, help="filter provenance to one provider")
@@ -240,12 +291,49 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--until", default=None, metavar="YYYY-MM-DD")
     p.add_argument("--export", action="store_true",
                    help="write out/journal.{html,md,png,pdf} (implied by --sync)")
+    p.add_argument("--init-key", action="store_true",
+                   help="create the local 32-byte encryption key (0600), refuse overwrite")
+    p.add_argument("--export-encrypted", action="store_true",
+                   help="write out/ledger.enc.json — full cache + activity, AES-GCM encrypted")
+    p.add_argument("--decrypt", action="store_true",
+                   help="read out/ledger.enc.json back with the local key and prove the round trip")
     args = p.parse_args(argv)
+
+    if args.init_key:
+        from engine import crypto
+        console.print(f"[green]✓[/green] wrote key → [bold]{crypto.init_key()}[/bold]")
+        return 0
+    if args.decrypt:
+        from engine import crypto
+        dest = REPO_ROOT / "out" / "ledger.enc.json"
+        payload = crypto.decrypt(dest.read_bytes())
+        n = len(payload["cache"]["records"])
+        console.print(f"[green]✓[/green] decrypted {dest} — {n:,} records, "
+                      f"{payload['activity']['totals']['calls']:,} activity calls")
+        return 0
 
     cache = ingest.load(force_sync=args.sync)
 
-    # Integrity preflight — a leak fails the run before any number is shown.
-    fails = integrity.check(cache)
+    if args.export_encrypted:
+        from engine import crypto
+        payload = {
+            "generated": datetime.now(timezone.utc).date().isoformat(),
+            "cache": cache,
+            "activity": activity.summarize(cache, gran="all"),
+        }
+        dest = REPO_ROOT / "out" / "ledger.enc.json"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(crypto.encrypt(payload))
+        console.print(f"[green]✓[/green] encrypted artifact → [bold]{dest}[/bold] "
+                      f"({dest.stat().st_size:,} bytes; key stays local)")
+        return 0
+
+    # Integrity preflight guards *money* figures. The activity view reports time
+    # and counts from raw timestamps — no pricing involved — so an unpriced model
+    # must not block it. Money views and exports still fail before any number shows.
+    money_view = (args.view in ("ledger", "trend", "periods", "provenance",
+                               "sources", "dashboard") or args.export)
+    fails = integrity.check(cache) if money_view or args.verify else []
     if args.verify:
         if fails:
             console.print("[red]INTEGRITY FAILED[/red]")
@@ -298,6 +386,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.open:
             import webbrowser
             webbrowser.open(path.as_uri())
+    elif args.view == "activity":
+        _activity_view(cache, args.activity_by, args.since, args.until, args.last)
     return 0
 
 
