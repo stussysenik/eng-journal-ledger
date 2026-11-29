@@ -37,5 +37,5 @@
 - [x] 5.1 Fresh sync: 5,508 records, five harnesses; full `pytest` green at 362 tests
 - [ ] 5.1b `bin/journal --verify` is **failing** on unpriced `LongCat-2.0` — needs a cc-config submodule price, deferred
 - [x] 5.2 README run table and JOURNAL.md entry updated in the same change
-- [ ] 5.3 Commit in three-word commits, push to `origin/main`, read back with `git ls-remote`
-- [ ] 5.4 Answer the last-two-weeks question from the rendered report, with real numbers
+- [x] 5.3 Four three-word commits pushed to `origin/main` (`91cabb1..c250e9d`); `git ls-remote` read back `c250e9d`
+- [x] 5.4 Last two weeks (2026-11-15 → 2026-11-29): 2 Claude calls on 2026-11-16 in `od-conn-test-1VPYEo` on `LongCat-2.0`, 79,264 tokens, 0 measurable minutes because both events share a timestamp. No other harness has data in that window.
